@@ -11,6 +11,7 @@ import {
   Flame,
   Heart,
   HelpCircle,
+  Home,
   Magnet,
   Pause,
   Play,
@@ -51,6 +52,54 @@ function saveRunningStyle(style: MeowRunningStyle): void {
     localStorage.setItem(RUNNING_STYLE_KEY, style);
   } catch {
     // ignore storage errors
+  }
+}
+
+type FullscreenDoc = Document & {
+  webkitFullscreenElement?: Element | null;
+  webkitExitFullscreen?: () => Promise<void> | void;
+};
+
+type FullscreenEl = HTMLElement & {
+  webkitRequestFullscreen?: () => Promise<void> | void;
+};
+
+function getActiveFullscreenElement(): Element | null {
+  if (typeof document === 'undefined') return null;
+  const doc = document as FullscreenDoc;
+  return doc.fullscreenElement ?? doc.webkitFullscreenElement ?? null;
+}
+
+function requestStageFullscreen(el: HTMLElement | null): void {
+  if (!el || typeof document === 'undefined') return;
+  try {
+    const fsEl = el as FullscreenEl;
+    if (typeof fsEl.requestFullscreen === 'function') {
+      const p = fsEl.requestFullscreen();
+      if (p && typeof p.catch === 'function') p.catch(() => {});
+    } else if (typeof fsEl.webkitRequestFullscreen === 'function') {
+      const p = fsEl.webkitRequestFullscreen();
+      if (p && typeof p.catch === 'function') p.catch(() => {});
+    }
+  } catch {
+    // Fallback to immersive viewport layout automatically
+  }
+}
+
+function exitFullscreenIfActive(): void {
+  if (typeof document === 'undefined') return;
+  if (!getActiveFullscreenElement()) return;
+  try {
+    const doc = document as FullscreenDoc;
+    if (typeof doc.exitFullscreen === 'function') {
+      const p = doc.exitFullscreen();
+      if (p && typeof p.catch === 'function') p.catch(() => {});
+    } else if (typeof doc.webkitExitFullscreen === 'function') {
+      const p = doc.webkitExitFullscreen();
+      if (p && typeof p.catch === 'function') p.catch(() => {});
+    }
+  } catch {
+    // ignore fullscreen exit errors
   }
 }
 type Phase =
@@ -472,6 +521,7 @@ export interface MeowSurfModeProps {
     bestCombo: number;
     coins: number;
   }) => void;
+  onImmersiveChange?: (immersive: boolean) => void;
 }
 
 export function MeowSurfMode({
@@ -481,6 +531,7 @@ export function MeowSurfMode({
   surfBest,
   onRecordResult,
   onUpdateSurfBest,
+  onImmersiveChange,
 }: MeowSurfModeProps) {
   const [topicFilter, setTopicFilter] = useState<string>('all');
   const [mistakesOnly, setMistakesOnly] = useState<boolean>(false);
@@ -488,6 +539,8 @@ export function MeowSurfMode({
   const [pace, setPace] = useState<MeowSurfPace>('arcade');
   const [runningStyle, setRunningStyle] = useState<MeowRunningStyle>(() => loadRunningStyle());
   const [phase, setPhase] = useState<Phase>('lobby');
+  const [hasPausedRun, setHasPausedRun] = useState(false);
+  const [isNativeFullscreen, setIsNativeFullscreen] = useState(false);
   const [isNewHighScore, setIsNewHighScore] = useState(false);
   const [slowingBanner, setSlowingBanner] = useState(false);
   const [autoToast, setAutoToast] = useState<{
@@ -517,9 +570,13 @@ export function MeowSurfMode({
   const [runLog, setRunLog] = useState<RunAnswerLog[]>([]);
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const stageShellRef = useRef<HTMLDivElement | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
   const idInputRef = useRef<HTMLInputElement | null>(null);
   const autoResumeTimerRef = useRef<number | null>(null);
+  const pausedCheckpointPhaseRef = useRef<Phase | null>(null);
+  const exitingToHomeRef = useRef(false);
+  const wasNativeFsRef = useRef(false);
   const phaseRef = useRef<Phase>('lobby');
   phaseRef.current = phase;
 
@@ -716,17 +773,48 @@ export function MeowSurfMode({
     });
     setRunLog([...e.runAnswers]);
     syncHudFromEngine();
+    setHasPausedRun(false);
+    pausedCheckpointPhaseRef.current = null;
     setSlowingBanner(false);
     setQuizCheckpoint(null);
     setIdChallenge(null);
     setPhase('gameover');
+    exitingToHomeRef.current = true;
+    exitFullscreenIfActive();
+    onImmersiveChange?.(false);
     playMeowSfx(soundRef.current, 'gameover');
-  }, [surfBest.highScore, syncHudFromEngine]);
+  }, [onImmersiveChange, surfBest.highScore, syncHudFromEngine]);
 
   const endRunRef = useRef(endRun);
   endRunRef.current = endRun;
 
+  const exitToHome = useCallback(() => {
+    if (autoResumeTimerRef.current !== null) {
+      window.clearTimeout(autoResumeTimerRef.current);
+      autoResumeTimerRef.current = null;
+    }
+    const current = phaseRef.current;
+    if (current !== 'lobby' && current !== 'gameover') {
+      pausedCheckpointPhaseRef.current =
+        current === 'quiz_pause' || current === 'id_challenge' || current === 'rescue'
+          ? current
+          : 'playing';
+      setHasPausedRun(true);
+      syncHudFromEngine();
+    }
+    phaseRef.current = 'lobby';
+    setPhase('lobby');
+    exitingToHomeRef.current = true;
+    exitFullscreenIfActive();
+    onImmersiveChange?.(false);
+  }, [onImmersiveChange, syncHudFromEngine]);
+
   const startRun = useCallback(() => {
+    exitingToHomeRef.current = false;
+    setHasPausedRun(false);
+    pausedCheckpointPhaseRef.current = null;
+    requestStageFullscreen(stageShellRef.current);
+
     const cfg = PACE_CONFIG[pace];
     const e = engineRef.current;
     e.targetLane = 1;
@@ -782,9 +870,37 @@ export function MeowSurfMode({
     setRunLog([]);
     setIsNewHighScore(false);
     syncHudFromEngine();
+    onImmersiveChange?.(true);
     setPhase('playing');
     playMeowSfx(soundRef.current, 'powerup');
-  }, [pace, qMode, syncHudFromEngine]);
+  }, [onImmersiveChange, pace, qMode, syncHudFromEngine]);
+
+  const resumeSavedRun = useCallback(() => {
+    if (!hasPausedRun) {
+      startRun();
+      return;
+    }
+    exitingToHomeRef.current = false;
+    requestStageFullscreen(stageShellRef.current);
+    onImmersiveChange?.(true);
+
+    const savedPhase = pausedCheckpointPhaseRef.current;
+    pausedCheckpointPhaseRef.current = null;
+    setHasPausedRun(false);
+
+    if (
+      (savedPhase === 'quiz_pause' && quizCheckpoint) ||
+      ((savedPhase === 'id_challenge' || savedPhase === 'rescue') && idChallenge)
+    ) {
+      setPhase(savedPhase);
+    } else {
+      const e = engineRef.current;
+      e.invulnTimer = Math.max(e.invulnTimer, 0.9);
+      e.motionFactor = 0.35;
+      e.transitionState = 'resuming';
+      setPhase('playing');
+    }
+  }, [hasPausedRun, idChallenge, onImmersiveChange, quizCheckpoint, startRun]);
 
   const spawnBurst = useCallback((x: number, y: number, color: string, count = 14) => {
     const e = engineRef.current;
@@ -1099,9 +1215,13 @@ export function MeowSurfMode({
           setPhase('paused');
         }
       } else if (phaseRef.current === 'paused') {
-        if (ev.key === 'p' || ev.key === 'P' || ev.key === 'Escape') {
+        if (ev.key === 'p' || ev.key === 'P') {
           ev.preventDefault();
+          requestStageFullscreen(stageShellRef.current);
           setPhase('playing');
+        } else if (ev.key === 'Escape') {
+          ev.preventDefault();
+          exitToHome();
         }
       } else if (phaseRef.current === 'quiz_pause' && quizCheckpoint) {
         if (quizCheckpoint.selectedLane === null) {
@@ -1139,6 +1259,7 @@ export function MeowSurfMode({
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
+    exitToHome,
     handleContinueAfterQuizGate,
     handleSelectQuizChoice,
     moveLane,
@@ -1234,6 +1355,42 @@ export function MeowSurfMode({
 
   const isStageActive = phase !== 'lobby' && phase !== 'gameover';
 
+  // Keep parent App shell & browser fullscreen synchronized with active Surf gameplay
+  useEffect(() => {
+    onImmersiveChange?.(isStageActive);
+  }, [isStageActive, onImmersiveChange]);
+
+  useEffect(() => {
+    const syncFullscreen = () => {
+      const activeEl = getActiveFullscreenElement();
+      const nowFs = Boolean(activeEl);
+      setIsNativeFullscreen(nowFs);
+      if (wasNativeFsRef.current && !nowFs && !exitingToHomeRef.current) {
+        if (phaseRef.current === 'playing') {
+          setPhase('paused');
+        }
+      }
+      if (!nowFs) {
+        exitingToHomeRef.current = false;
+      }
+      wasNativeFsRef.current = nowFs;
+    };
+
+    document.addEventListener('fullscreenchange', syncFullscreen);
+    document.addEventListener('webkitfullscreenchange', syncFullscreen);
+    return () => {
+      document.removeEventListener('fullscreenchange', syncFullscreen);
+      document.removeEventListener('webkitfullscreenchange', syncFullscreen);
+    };
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      onImmersiveChange?.(false);
+      exitFullscreenIfActive();
+    };
+  }, [onImmersiveChange]);
+
   // Main Canvas animation + physics loop
   useEffect(() => {
     if (!isStageActive) return;
@@ -1264,8 +1421,8 @@ export function MeowSurfMode({
       const bottomY = H * (isDynamic ? 1.0 : 0.99) + pitchFactor * H * 0.015;
       const y = horizonY + (bottomY - horizonY) * p;
 
-      const trackHalfBottom = W * (isDynamic ? 0.52 : 0.45);
-      const trackHalfTop = W * 0.05;
+      const trackHalfBottom = Math.min(W * (isDynamic ? 0.52 : 0.45), H * 0.62);
+      const trackHalfTop = Math.min(W * 0.05, H * 0.055);
       const trackHalf = trackHalfTop + (trackHalfBottom - trackHalfTop) * p;
       const curvePhase = isDynamic ? Math.sin(e.worldDist * 0.011) : 0;
       const curveOffset = curvePhase * 0.22 * W * cz * cz;
@@ -2688,13 +2845,34 @@ export function MeowSurfMode({
               </div>
             </div>
 
+            {hasPausedRun && (
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-rose-300/80 bg-rose-50/90 p-3.5 dark:border-cyan-400/35 dark:bg-cyan-500/10">
+                <div className="min-w-0">
+                  <p className="text-xs font-extrabold uppercase tracking-wide text-rose-600 dark:text-cyan-300">
+                    Saved Active Run
+                  </p>
+                  <p className="text-sm font-bold text-stone-800 dark:text-white">
+                    {hud.score.toLocaleString()} pts · {hud.distance}m · {hud.hearts}/{hud.maxHearts} hearts
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={resumeSavedRun}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-rose-500 px-4 py-2 text-xs font-extrabold text-white shadow-sm hover:bg-rose-400 cursor-pointer dark:bg-cyan-400 dark:text-slate-950 dark:hover:bg-cyan-300"
+                >
+                  <Play className="h-3.5 w-3.5" />
+                  <span>Resume Run</span>
+                </button>
+              </div>
+            )}
+
             <button
               type="button"
               onClick={startRun}
               className="inline-flex w-full items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-rose-400 to-pink-500 px-6 py-3.5 text-base font-extrabold text-white shadow-md shadow-pink-200 transition hover:brightness-105 cursor-pointer dark:from-cyan-400 dark:to-teal-400 dark:text-slate-950 dark:shadow-cyan-950/50"
             >
               <Play className="h-5 w-5" />
-              <span>Run With Shiro!</span>
+              <span>{hasPausedRun ? 'New Run With Shiro!' : 'Run With Shiro!'}</span>
             </button>
           </div>
 
@@ -2758,114 +2936,129 @@ export function MeowSurfMode({
         </div>
       )}
 
-      {/* Active Stage */}
-      {phase !== 'lobby' && phase !== 'gameover' && (
-        <div className="space-y-3">
-          <div
-            ref={stageRef}
-            onTouchStart={handleTouchStart}
-            onTouchEnd={handleTouchEnd}
-            className="relative overflow-hidden rounded-3xl border border-pink-200 bg-white shadow-xl touch-none overscroll-contain dark:border-cyan-500/30 dark:bg-[#0e1a32]"
-          >
-            {/* Compact Single-Row Top HUD */}
-            <div className="pointer-events-none absolute inset-x-0 top-0 z-10 flex flex-nowrap items-center justify-between gap-1 px-2 py-2 sm:gap-2 sm:px-3.5 sm:py-3">
-              <div className="flex min-w-0 flex-nowrap items-center gap-1 sm:gap-1.5">
-                <div className="whitespace-nowrap rounded-xl border border-pink-200/80 bg-white/90 px-2 py-1 text-[10px] font-extrabold text-stone-800 shadow-xs backdrop-blur-md dark:border-slate-700 dark:bg-[#081022]/85 dark:text-white sm:px-3 sm:py-1.5 sm:text-xs">
-                  {hud.score.toLocaleString()} pts
-                </div>
-                <div className="whitespace-nowrap rounded-xl border border-pink-200/80 bg-white/90 px-2 py-1 text-[10px] font-semibold text-rose-600 shadow-xs backdrop-blur-md dark:border-slate-700 dark:bg-[#081022]/85 dark:text-cyan-300 sm:px-3 sm:py-1.5 sm:text-xs">
-                  {hud.distance}m
-                </div>
-                <div className="flex items-center gap-1 whitespace-nowrap rounded-xl border border-pink-200/80 bg-white/90 px-1.5 py-1 text-[10px] font-semibold text-amber-600 shadow-xs backdrop-blur-md dark:border-slate-700 dark:bg-[#081022]/85 dark:text-amber-300 sm:px-2.5 sm:py-1.5 sm:text-xs">
-                  <Coins className="h-3 w-3 sm:h-3.5 sm:w-3.5" />
-                  <span>{hud.coins}</span>
-                </div>
-                {hud.combo >= 1 && (
-                  <div className="flex items-center gap-0.5 whitespace-nowrap rounded-xl bg-rose-500 px-1.5 py-1 text-[10px] font-bold text-white dark:bg-cyan-400 dark:text-slate-950 sm:gap-1 sm:px-2.5 sm:py-1.5 sm:text-xs">
-                    <Flame className="h-3 w-3 sm:h-3.5 sm:w-3.5" />
-                    <span>{hud.combo}×</span>
+      {/* Immersive Fullscreen Game Stage Shell (non-hidden wrapper so requestFullscreen succeeds synchronously on click) */}
+      <div
+        ref={stageShellRef}
+        className={
+          isStageActive
+            ? 'animate-meow-stage-in fixed inset-0 z-50 flex h-[100dvh] w-screen flex-col overflow-hidden bg-[#fff6fa] select-none touch-none overscroll-none dark:bg-[#091428]'
+            : 'm-0 p-0'
+        }
+      >
+        {isStageActive && (
+          <>
+            <div
+              ref={stageRef}
+              onTouchStart={handleTouchStart}
+              onTouchEnd={handleTouchEnd}
+              className="relative flex-1 min-h-0 w-full overflow-hidden touch-none overscroll-none"
+            >
+              {/* Compact Single-Row Top HUD with Safe-Area Padding & Persistent Upper-Left Home Button */}
+              <div className="pointer-events-none absolute inset-x-0 top-0 z-40 flex flex-nowrap items-center justify-between gap-1.5 pt-[max(0.5rem,env(safe-area-inset-top))] pl-[max(0.5rem,env(safe-area-inset-left))] pr-[max(0.5rem,env(safe-area-inset-right))] pb-1 sm:gap-2 sm:px-4 sm:pt-3">
+                <div className="flex min-w-0 flex-nowrap items-center gap-1 sm:gap-1.5">
+                  <button
+                    type="button"
+                    onClick={exitToHome}
+                    aria-label="Back to MEOW REVIEWER Home"
+                    title="Return to MEOW REVIEWER Home"
+                    className="pointer-events-auto inline-flex h-8 w-8 shrink-0 items-center justify-center gap-1.5 rounded-xl border border-pink-200/90 bg-white/95 text-rose-600 shadow-sm backdrop-blur-md transition hover:bg-pink-50 active:scale-95 cursor-pointer dark:border-cyan-400/35 dark:bg-[#081022]/90 dark:text-cyan-300 dark:hover:bg-slate-800 sm:h-9 sm:w-auto sm:px-2.5"
+                  >
+                    <Home className="h-4 w-4" />
+                    <span className="hidden text-xs font-bold sm:inline">Home</span>
+                  </button>
+                  <div className="whitespace-nowrap rounded-xl border border-pink-200/80 bg-white/90 px-2 py-1 text-[10px] font-extrabold text-stone-800 shadow-xs backdrop-blur-md dark:border-slate-700 dark:bg-[#081022]/85 dark:text-white sm:px-3 sm:py-1.5 sm:text-xs">
+                    {hud.score.toLocaleString()} pts
                   </div>
-                )}
-              </div>
-
-              <div className="pointer-events-auto flex shrink-0 flex-nowrap items-center gap-1 sm:gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => toggleRunningStyle()}
-                  title="Switch Running Style (Straight / Dynamic)"
-                  className="whitespace-nowrap rounded-xl border border-pink-200/80 bg-white/90 px-2 py-1 text-[10px] font-bold text-rose-600 hover:bg-pink-50 cursor-pointer dark:border-slate-700 dark:bg-[#081022]/85 dark:text-cyan-300 dark:hover:bg-slate-800 sm:px-2.5 sm:py-1.5 sm:text-xs"
-                >
-                  {runningStyle === 'dynamic' ? 'Dynamic' : 'Straight'}
-                </button>
-                {hud.hasShield && (
-                  <span className="inline-flex items-center gap-1 whitespace-nowrap rounded-xl bg-rose-400 px-1.5 py-1 text-[10px] font-bold text-white dark:bg-cyan-400 dark:text-slate-950 sm:px-2.5 sm:text-xs">
-                    <Shield className="h-3 w-3 sm:h-3.5 sm:w-3.5" />
-                    <span className="hidden sm:inline">Shield</span>
-                  </span>
-                )}
-                {hud.magnetLeft > 0 && (
-                  <span className="inline-flex items-center gap-1 whitespace-nowrap rounded-xl bg-pink-500 px-1.5 py-1 text-[10px] font-bold text-white dark:bg-teal-400 dark:text-slate-950 sm:px-2 sm:text-xs">
-                    <Magnet className="h-3 w-3" />
-                    <span>{hud.magnetLeft}s</span>
-                  </span>
-                )}
-                {hud.doubleLeft > 0 && (
-                  <span className="inline-flex items-center gap-1 whitespace-nowrap rounded-xl bg-amber-400 px-1.5 py-1 text-[10px] font-bold text-slate-950 sm:px-2 sm:text-xs">
-                    <Zap className="h-3 w-3" />
-                    <span>2× {hud.doubleLeft}s</span>
-                  </span>
-                )}
-                <div className="flex items-center gap-0.5 rounded-xl border border-pink-200/80 bg-white/90 px-1.5 py-1 backdrop-blur-md dark:border-slate-700 dark:bg-[#081022]/85 sm:gap-1 sm:px-2.5 sm:py-1.5">
-                  {Array.from({ length: hud.maxHearts }).map((_, i) => (
-                    <Heart
-                      key={i}
-                      className={`h-3.5 w-3.5 sm:h-4 sm:w-4 ${
-                        i < hud.hearts
-                          ? 'fill-rose-500 text-rose-500 dark:fill-cyan-400 dark:text-cyan-400'
-                          : 'text-stone-300 dark:text-slate-600'
-                      }`}
-                    />
-                  ))}
+                  <div className="whitespace-nowrap rounded-xl border border-pink-200/80 bg-white/90 px-2 py-1 text-[10px] font-semibold text-rose-600 shadow-xs backdrop-blur-md dark:border-slate-700 dark:bg-[#081022]/85 dark:text-cyan-300 sm:px-3 sm:py-1.5 sm:text-xs">
+                    {hud.distance}m
+                  </div>
+                  <div className="flex items-center gap-1 whitespace-nowrap rounded-xl border border-pink-200/80 bg-white/90 px-1.5 py-1 text-[10px] font-semibold text-amber-600 shadow-xs backdrop-blur-md dark:border-slate-700 dark:bg-[#081022]/85 dark:text-amber-300 sm:px-2.5 sm:py-1.5 sm:text-xs">
+                    <Coins className="h-3 w-3 sm:h-3.5 sm:w-3.5" />
+                    <span>{hud.coins}</span>
+                  </div>
+                  {hud.combo >= 1 && (
+                    <div className="flex items-center gap-0.5 whitespace-nowrap rounded-xl bg-rose-500 px-1.5 py-1 text-[10px] font-bold text-white dark:bg-cyan-400 dark:text-slate-950 sm:gap-1 sm:px-2.5 sm:py-1.5 sm:text-xs">
+                      <Flame className="h-3 w-3 sm:h-3.5 sm:w-3.5" />
+                      <span>{hud.combo}×</span>
+                    </div>
+                  )}
                 </div>
-                <button
-                  type="button"
-                  onClick={() =>
-                    setPhase((p) => (p === 'paused' ? 'playing' : p === 'playing' ? 'paused' : p))
-                  }
-                  aria-label="Pause run"
-                  className="rounded-xl border border-pink-200/80 bg-white/90 p-1.5 text-stone-700 hover:bg-pink-50 cursor-pointer dark:border-slate-700 dark:bg-[#081022]/85 dark:text-white dark:hover:bg-slate-800 sm:p-2"
-                >
-                  <Pause className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
-                </button>
-              </div>
-            </div>
 
-            {/* Subtle Slowdown Indicator */}
-            {slowingBanner && phase === 'playing' && (
-              <div className="pointer-events-none absolute inset-x-4 top-12 z-20 mx-auto max-w-xs rounded-full border border-pink-200 bg-white/90 px-3.5 py-1 text-center text-[11px] font-bold text-rose-600 shadow-md backdrop-blur-md transition-opacity dark:border-cyan-400/35 dark:bg-[#081022]/90 dark:text-cyan-300 sm:top-14 sm:text-xs">
-                ✨ Checkpoint Ahead · Slowing Down...
-              </div>
-            )}
-
-            {/* Non-blocking Timeout / Auto-Resume Feedback Pill */}
-            {autoToast && phase === 'playing' && !slowingBanner && (
-              <div className="pointer-events-none absolute inset-x-4 top-12 z-20 mx-auto flex max-w-md items-start gap-2 rounded-2xl border border-rose-300 bg-white/92 px-3.5 py-2 text-xs text-stone-800 shadow-lg backdrop-blur-md dark:border-amber-400/40 dark:bg-[#081022]/92 dark:text-slate-100 sm:top-14">
-                <XCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-500 dark:text-amber-300" />
-                <div className="min-w-0">
-                  <p className="font-bold">{autoToast.title}</p>
-                  <p className="line-clamp-2 text-[11px] opacity-85">{autoToast.detail}</p>
+                <div className="pointer-events-auto flex shrink-0 flex-nowrap items-center gap-1 sm:gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => toggleRunningStyle()}
+                    title="Switch Running Style (Straight / Dynamic)"
+                    className="whitespace-nowrap rounded-xl border border-pink-200/80 bg-white/90 px-2 py-1 text-[10px] font-bold text-rose-600 hover:bg-pink-50 cursor-pointer dark:border-slate-700 dark:bg-[#081022]/85 dark:text-cyan-300 dark:hover:bg-slate-800 sm:px-2.5 sm:py-1.5 sm:text-xs"
+                  >
+                    {runningStyle === 'dynamic' ? 'Dynamic' : 'Straight'}
+                  </button>
+                  {hud.hasShield && (
+                    <span className="inline-flex items-center gap-1 whitespace-nowrap rounded-xl bg-rose-400 px-1.5 py-1 text-[10px] font-bold text-white dark:bg-cyan-400 dark:text-slate-950 sm:px-2.5 sm:text-xs">
+                      <Shield className="h-3 w-3 sm:h-3.5 sm:w-3.5" />
+                      <span className="hidden sm:inline">Shield</span>
+                    </span>
+                  )}
+                  {hud.magnetLeft > 0 && (
+                    <span className="inline-flex items-center gap-1 whitespace-nowrap rounded-xl bg-pink-500 px-1.5 py-1 text-[10px] font-bold text-white dark:bg-teal-400 dark:text-slate-950 sm:px-2 sm:text-xs">
+                      <Magnet className="h-3 w-3" />
+                      <span>{hud.magnetLeft}s</span>
+                    </span>
+                  )}
+                  {hud.doubleLeft > 0 && (
+                    <span className="inline-flex items-center gap-1 whitespace-nowrap rounded-xl bg-amber-400 px-1.5 py-1 text-[10px] font-bold text-slate-950 sm:px-2 sm:text-xs">
+                      <Zap className="h-3 w-3" />
+                      <span>2× {hud.doubleLeft}s</span>
+                    </span>
+                  )}
+                  <div className="flex items-center gap-0.5 rounded-xl border border-pink-200/80 bg-white/90 px-1.5 py-1 backdrop-blur-md dark:border-slate-700 dark:bg-[#081022]/85 sm:gap-1 sm:px-2.5 sm:py-1.5">
+                    {Array.from({ length: hud.maxHearts }).map((_, i) => (
+                      <Heart
+                        key={i}
+                        className={`h-3.5 w-3.5 sm:h-4 sm:w-4 ${
+                          i < hud.hearts
+                            ? 'fill-rose-500 text-rose-500 dark:fill-cyan-400 dark:text-cyan-400'
+                            : 'text-stone-300 dark:text-slate-600'
+                        }`}
+                      />
+                    ))}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setPhase((p) => (p === 'paused' ? 'playing' : p === 'playing' ? 'paused' : p))
+                    }
+                    aria-label="Pause run"
+                    className="inline-flex h-8 w-8 items-center justify-center rounded-xl border border-pink-200/80 bg-white/90 text-stone-700 hover:bg-pink-50 cursor-pointer dark:border-slate-700 dark:bg-[#081022]/85 dark:text-white dark:hover:bg-slate-800 sm:h-9 sm:w-9"
+                  >
+                    <Pause className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
+                  </button>
                 </div>
               </div>
-            )}
 
-            <canvas
-              ref={canvasRef}
-              className="block h-[66vh] min-h-[460px] max-h-[640px] w-full select-none sm:h-[600px]"
-            />
+              {/* Subtle Slowdown Indicator */}
+              {slowingBanner && phase === 'playing' && (
+                <div className="pointer-events-none absolute inset-x-4 top-[max(3.5rem,calc(env(safe-area-inset-top)+2.9rem))] z-20 mx-auto max-w-xs rounded-full border border-pink-200 bg-white/90 px-3.5 py-1 text-center text-[11px] font-bold text-rose-600 shadow-md backdrop-blur-md transition-opacity dark:border-cyan-400/35 dark:bg-[#081022]/90 dark:text-cyan-300 sm:top-16 sm:text-xs">
+                  ✨ Checkpoint Ahead · Slowing Down...
+                </div>
+              )}
 
-            {/* COMPACT MOBILE-FIRST QUIZ GATE (Upper-middle with clean Top HUD clearance, 3-lane track & Shiro remain visible!) */}
-            {phase === 'quiz_pause' && quizCheckpoint && (
-              <div className="pointer-events-none absolute inset-x-0 top-0 z-30 flex justify-center px-2.5 pt-14 sm:px-4 sm:pt-16">
+              {/* Non-blocking Timeout / Auto-Resume Feedback Pill */}
+              {autoToast && phase === 'playing' && !slowingBanner && (
+                <div className="pointer-events-none absolute inset-x-4 top-[max(3.5rem,calc(env(safe-area-inset-top)+2.9rem))] z-20 mx-auto flex max-w-md items-start gap-2 rounded-2xl border border-rose-300 bg-white/92 px-3.5 py-2 text-xs text-stone-800 shadow-lg backdrop-blur-md dark:border-amber-400/40 dark:bg-[#081022]/92 dark:text-slate-100 sm:top-16">
+                  <XCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-500 dark:text-amber-300" />
+                  <div className="min-w-0">
+                    <p className="font-bold">{autoToast.title}</p>
+                    <p className="line-clamp-2 text-[11px] opacity-85">{autoToast.detail}</p>
+                  </div>
+                </div>
+              )}
+
+              <canvas ref={canvasRef} className="block h-full w-full select-none" />
+
+              {/* COMPACT MOBILE-FIRST QUIZ GATE (Upper-middle below Top HUD & Home Button) */}
+              {phase === 'quiz_pause' && quizCheckpoint && (
+                <div className="pointer-events-none absolute inset-x-0 top-0 z-30 flex justify-center px-2.5 pt-[max(3.6rem,calc(env(safe-area-inset-top)+3.1rem))] sm:px-4 sm:pt-16">
                 <div className="pointer-events-auto w-full max-w-lg">
                   <CheckpointTimerFrame
                     durationSec={QUIZ_GATE_SECONDS}
@@ -3031,11 +3224,24 @@ export function MeowSurfMode({
                   <div className="flex flex-col gap-2">
                     <button
                       type="button"
-                      onClick={() => setPhase('playing')}
+                      onClick={() => {
+                        if (!isNativeFullscreen) {
+                          requestStageFullscreen(stageShellRef.current);
+                        }
+                        setPhase('playing');
+                      }}
                       className="inline-flex items-center justify-center gap-2 rounded-xl bg-rose-500 px-4 py-2.5 text-sm font-bold text-white hover:bg-rose-400 cursor-pointer dark:bg-cyan-400 dark:text-slate-950 dark:hover:bg-cyan-300"
                     >
                       <Play className="h-4 w-4" />
-                      <span>Resume Surf</span>
+                      <span>{isNativeFullscreen ? 'Resume Surf' : 'Resume Fullscreen Surf'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={exitToHome}
+                      className="inline-flex items-center justify-center gap-2 rounded-xl border border-pink-200 bg-white px-4 py-2.5 text-sm font-semibold text-stone-700 hover:bg-pink-50 cursor-pointer dark:border-slate-700 dark:bg-[#081022] dark:text-slate-200 dark:hover:bg-slate-800"
+                    >
+                      <Home className="h-4 w-4" />
+                      <span>Back to MEOW Menu</span>
                     </button>
                     <button
                       type="button"
@@ -3051,7 +3257,7 @@ export function MeowSurfMode({
 
             {/* COMPACT IDENTIFICATION CHECKPOINT / CRASH RESCUE OVERLAY */}
             {(phase === 'id_challenge' || phase === 'rescue') && idChallenge && (
-              <div className="pointer-events-none absolute inset-x-0 top-0 z-30 flex justify-center px-3 pt-14 sm:px-4 sm:pt-16">
+              <div className="pointer-events-none absolute inset-x-0 top-0 z-30 flex justify-center px-3 pt-[max(3.6rem,calc(env(safe-area-inset-top)+3.1rem))] sm:px-4 sm:pt-16">
                 <div className="pointer-events-auto w-full max-w-md">
                   <CheckpointTimerFrame
                     durationSec={ID_GATE_SECONDS}
@@ -3163,64 +3369,65 @@ export function MeowSurfMode({
                 </div>
               </div>
             )}
-          </div>
-
-          {/* Arcade Touch / Click Controls */}
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-pink-200/80 bg-white p-2.5 shadow-xs dark:border-cyan-500/20 dark:bg-[#0e1a32]/90">
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => moveLane(-1)}
-                className="inline-flex items-center gap-1 rounded-xl border border-pink-200 bg-[#fff9fb] px-3 py-2 text-xs font-semibold text-stone-700 hover:border-rose-400 cursor-pointer dark:border-slate-700 dark:bg-[#081022] dark:text-white dark:hover:border-cyan-400"
-              >
-                <ArrowLeft className="h-4 w-4" />
-                <span>Left</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  if (phase === 'quiz_pause' && quizCheckpoint) {
-                    if (quizCheckpoint.selectedLane === null) {
-                      handleSelectQuizChoice(quizCheckpoint.highlightedLane);
-                    } else {
-                      handleContinueAfterQuizGate();
-                    }
-                  } else {
-                    triggerJump();
-                  }
-                }}
-                className="inline-flex items-center gap-1 rounded-xl border border-pink-200 bg-[#fff9fb] px-3 py-2 text-xs font-semibold text-stone-700 hover:border-rose-400 cursor-pointer dark:border-slate-700 dark:bg-[#081022] dark:text-white dark:hover:border-cyan-400"
-              >
-                <ArrowUp className="h-4 w-4" />
-                <span>{phase === 'quiz_pause' ? 'Confirm' : 'Jump'}</span>
-              </button>
-              <button
-                type="button"
-                onClick={triggerSlide}
-                className="inline-flex items-center gap-1 rounded-xl border border-pink-200 bg-[#fff9fb] px-3 py-2 text-xs font-semibold text-stone-700 hover:border-rose-400 cursor-pointer dark:border-slate-700 dark:bg-[#081022] dark:text-white dark:hover:border-cyan-400"
-              >
-                <ArrowDown className="h-4 w-4" />
-                <span>Duck</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => moveLane(1)}
-                className="inline-flex items-center gap-1 rounded-xl border border-pink-200 bg-[#fff9fb] px-3 py-2 text-xs font-semibold text-stone-700 hover:border-rose-400 cursor-pointer dark:border-slate-700 dark:bg-[#081022] dark:text-white dark:hover:border-cyan-400"
-              >
-                <span>Right</span>
-                <ArrowRight className="h-4 w-4" />
-              </button>
             </div>
-            <p className="text-xs text-stone-500 dark:text-slate-300">
-              Quiz Accuracy:{' '}
-              <strong className="text-rose-600 dark:text-cyan-300">
-                {hud.quizCorrect}/{hud.quizTotal}
-              </strong>{' '}
-              {hud.quizTotal > 0 ? `(${accuracyPct}%)` : ''}
-            </p>
-          </div>
-        </div>
-      )}
+
+            {/* Compact Safe-Area Bottom Touch / Click Controls Bar */}
+            <div className="shrink-0 flex flex-wrap items-center justify-between gap-2 border-t border-pink-200/70 bg-white/95 px-2.5 py-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] backdrop-blur-md dark:border-cyan-500/20 dark:bg-[#081022]/95 sm:px-4">
+              <div className="flex flex-1 items-center justify-between gap-1.5 sm:flex-none sm:justify-start sm:gap-2">
+                <button
+                  type="button"
+                  onClick={() => moveLane(-1)}
+                  className="inline-flex min-h-[38px] flex-1 items-center justify-center gap-1 rounded-xl border border-pink-200 bg-[#fff9fb] px-2.5 py-2 text-xs font-semibold text-stone-700 hover:border-rose-400 active:scale-95 cursor-pointer dark:border-slate-700 dark:bg-[#0e1a32] dark:text-white dark:hover:border-cyan-400 sm:flex-none sm:px-3"
+                >
+                  <ArrowLeft className="h-4 w-4" />
+                  <span>Left</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (phase === 'quiz_pause' && quizCheckpoint) {
+                      if (quizCheckpoint.selectedLane === null) {
+                        handleSelectQuizChoice(quizCheckpoint.highlightedLane);
+                      } else {
+                        handleContinueAfterQuizGate();
+                      }
+                    } else {
+                      triggerJump();
+                    }
+                  }}
+                  className="inline-flex min-h-[38px] flex-1 items-center justify-center gap-1 rounded-xl border border-pink-200 bg-[#fff9fb] px-2.5 py-2 text-xs font-semibold text-stone-700 hover:border-rose-400 active:scale-95 cursor-pointer dark:border-slate-700 dark:bg-[#0e1a32] dark:text-white dark:hover:border-cyan-400 sm:flex-none sm:px-3"
+                >
+                  <ArrowUp className="h-4 w-4" />
+                  <span>{phase === 'quiz_pause' ? 'Confirm' : 'Jump'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={triggerSlide}
+                  className="inline-flex min-h-[38px] flex-1 items-center justify-center gap-1 rounded-xl border border-pink-200 bg-[#fff9fb] px-2.5 py-2 text-xs font-semibold text-stone-700 hover:border-rose-400 active:scale-95 cursor-pointer dark:border-slate-700 dark:bg-[#0e1a32] dark:text-white dark:hover:border-cyan-400 sm:flex-none sm:px-3"
+                >
+                  <ArrowDown className="h-4 w-4" />
+                  <span>Duck</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => moveLane(1)}
+                  className="inline-flex min-h-[38px] flex-1 items-center justify-center gap-1 rounded-xl border border-pink-200 bg-[#fff9fb] px-2.5 py-2 text-xs font-semibold text-stone-700 hover:border-rose-400 active:scale-95 cursor-pointer dark:border-slate-700 dark:bg-[#0e1a32] dark:text-white dark:hover:border-cyan-400 sm:flex-none sm:px-3"
+                >
+                  <span>Right</span>
+                  <ArrowRight className="h-4 w-4" />
+                </button>
+              </div>
+              <p className="hidden text-xs text-stone-500 dark:text-slate-300 sm:block">
+                Quiz Accuracy:{' '}
+                <strong className="text-rose-600 dark:text-cyan-300">
+                  {hud.quizCorrect}/{hud.quizTotal}
+                </strong>{' '}
+                {hud.quizTotal > 0 ? `(${accuracyPct}%)` : ''}
+              </p>
+            </div>
+          </>
+        )}
+      </div>
 
       {/* Game Over */}
       {phase === 'gameover' && (

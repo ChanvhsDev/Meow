@@ -25,10 +25,26 @@ export function App() {
   const [store, setStore] = useState<MeowStoreState>(() => loadMeowStore());
   const [activeTab, setActiveTab] = useState<MeowTab>('surf');
   const [modeTopicId, setModeTopicId] = useState<string>('all');
+  const [isSurfImmersive, setIsSurfImmersive] = useState(false);
 
   useEffect(() => {
     saveMeowStore(store);
   }, [store]);
+
+  useEffect(() => {
+    if (!isSurfImmersive) return;
+    const prevDocOverflow = document.documentElement.style.overflow;
+    const prevBodyOverflow = document.body.style.overflow;
+    const prevOverscroll = document.body.style.overscrollBehavior;
+    document.documentElement.style.overflow = 'hidden';
+    document.body.style.overflow = 'hidden';
+    document.body.style.overscrollBehavior = 'none';
+    return () => {
+      document.documentElement.style.overflow = prevDocOverflow;
+      document.body.style.overflow = prevBodyOverflow;
+      document.body.style.overscrollBehavior = prevOverscroll;
+    };
+  }, [isSurfImmersive]);
 
   useEffect(() => {
     const root = document.documentElement;
@@ -162,10 +178,13 @@ export function App() {
     { id: 'quiz', label: 'Quiz', shortLabel: 'Quiz', icon: Sparkles },
   ];
 
+  const hideShell = activeTab === 'surf' && isSurfImmersive;
+
   return (
     <div className="min-h-screen bg-gradient-to-b from-[#fff5f8] via-[#fffafc] to-[#ffeef4] text-stone-800 transition-colors duration-300 dark:bg-[radial-gradient(ellipse_at_top,_#122443_0%,_#091428_55%,_#050b16_100%)] dark:text-slate-100">
-      {/* Top Header */}
-      <header className="sticky top-0 z-40 border-b border-pink-200/80 bg-white/90 backdrop-blur-md transition-colors dark:border-cyan-500/20 dark:bg-[#091224]/90">
+      {/* Top Header (hidden during immersive fullscreen Surf Play) */}
+      {!hideShell && (
+        <header className="sticky top-0 z-40 border-b border-pink-200/80 bg-white/90 backdrop-blur-md transition-colors dark:border-cyan-500/20 dark:bg-[#091224]/90">
         <div className="mx-auto flex max-w-6xl items-center justify-between gap-3 px-4 py-3 sm:px-6">
           {/* Brand */}
           <button
@@ -268,10 +287,18 @@ export function App() {
           </div>
         </div>
       </header>
+      )}
 
       {/* Main Content */}
-      <main className="mx-auto max-w-6xl px-4 py-6 pb-24 sm:px-6 md:pb-10">
+      <main
+        className={
+          hideShell
+            ? 'w-full'
+            : 'mx-auto max-w-6xl px-4 py-6 pb-24 sm:px-6 md:pb-10'
+        }
+      >
         {/* Status Bar */}
+        {!hideShell && (
         <div className="mb-6 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-pink-200/80 bg-white/85 px-4 py-3 shadow-xs shadow-pink-100/50 dark:border-cyan-500/15 dark:bg-[#0e1a32]/85 dark:shadow-none">
           <div className="flex items-center gap-2 text-xs sm:text-sm">
             <span className="font-extrabold text-rose-500 dark:text-cyan-300">
@@ -294,6 +321,7 @@ export function App() {
             </div>
           </div>
         </div>
+        )}
 
         {activeTab === 'surf' && (
           <MeowSurfMode
@@ -303,6 +331,7 @@ export function App() {
             surfBest={store.surfBest}
             onRecordResult={recordStudyResult}
             onUpdateSurfBest={updateSurfBest}
+            onImmersiveChange={setIsSurfImmersive}
           />
         )}
 
@@ -343,6 +372,7 @@ export function App() {
       </main>
 
       {/* Mobile Bottom Nav */}
+      {!hideShell && (
       <nav
         aria-label="Mobile MEOW REVIEWER navigation"
         className="fixed inset-x-0 bottom-0 z-40 grid grid-cols-5 border-t border-pink-200/80 bg-white/95 backdrop-blur-md dark:border-cyan-500/20 dark:bg-[#091224]/95 md:hidden"
@@ -373,6 +403,7 @@ export function App() {
           );
         })}
       </nav>
+      )}
     </div>
   );
 }
