@@ -150,8 +150,15 @@ export function buildQuizQuestions(params: {
   count: number;
   mistakesOnly?: boolean;
   mistakes?: Record<string, MeowMistake>;
+  questionStyle?: 'mc' | 'mixed';
 }): MeowQuizQuestion[] {
-  const { topicId, count, mistakesOnly = false, mistakes = {} } = params;
+  const {
+    topicId,
+    count,
+    mistakesOnly = false,
+    mistakes = {},
+    questionStyle = 'mc',
+  } = params;
   const topicMap = new Map(HUM_TOPICS.map((t) => [t.id, t]));
 
   let pool = HUM_CARDS.filter((c) => (topicId === 'all' ? true : c.topic === topicId));
@@ -163,12 +170,13 @@ export function buildQuizQuestions(params: {
   const chosen = shuffleArray(pool).slice(0, Math.min(count, pool.length));
   return chosen.map((card, idx) => {
     const mod = idx % 3;
-    const format: QuizFormat = mod === 0 ? 'mc' : mod === 1 ? 'id' : 'concept';
+    const format: QuizFormat =
+      questionStyle === 'mc' ? 'mc' : mod === 0 ? 'mc' : mod === 1 ? 'id' : 'concept';
     const promptText =
       format === 'concept'
         ? `Concept Clue: ${card.conceptNote} — Which HUM 101 term fits best?`
         : card.prompt;
-    const options = format === 'id' ? [] : buildMcOptions(card, HUM_CARDS, 4);
+    const options = format === 'id' ? [] : buildMcOptions(card, HUM_CARDS, 3);
     return {
       card,
       format,

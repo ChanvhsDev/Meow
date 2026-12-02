@@ -38,6 +38,7 @@ export function QuizMode({
 }: QuizModeProps) {
   const [topicId, setTopicId] = useState<string>(initialTopicId);
   const [count, setCount] = useState<number>(15);
+  const [questionStyle, setQuestionStyle] = useState<'mc' | 'mixed'>('mc');
   const [mistakesOnly, setMistakesOnly] = useState<boolean>(false);
 
   const [questions, setQuestions] = useState<MeowQuizQuestion[]>([]);
@@ -58,15 +59,22 @@ export function QuizMode({
     setTopicId(initialTopicId);
   }, [initialTopicId]);
 
-  const startQuiz = (opts?: { topic?: string; qCount?: number; onlyMistakes?: boolean }) => {
+  const startQuiz = (opts?: {
+    topic?: string;
+    qCount?: number;
+    onlyMistakes?: boolean;
+    style?: 'mc' | 'mixed';
+  }) => {
     const t = opts?.topic ?? topicId;
     const c = opts?.qCount ?? count;
     const m = opts?.onlyMistakes ?? mistakesOnly;
+    const s = opts?.style ?? questionStyle;
     const qs = buildQuizQuestions({
       topicId: t,
       count: c,
       mistakesOnly: m,
       mistakes,
+      questionStyle: s,
     });
     if (qs.length === 0) return;
     setQuestions(qs);
@@ -88,6 +96,42 @@ export function QuizMode({
       return () => window.clearTimeout(t);
     }
   }, [phase, currentIdx, currentQ?.format, submitted]);
+
+  useEffect(() => {
+    if (phase !== 'active' || !currentQ || currentQ.format === 'id') return;
+    const onKeyDown = (ev: KeyboardEvent) => {
+      const tag = (ev.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return;
+      if (!submitted) {
+        const keyMap: Record<string, number> = {
+          a: 0,
+          A: 0,
+          '1': 0,
+          b: 1,
+          B: 1,
+          '2': 1,
+          c: 2,
+          C: 2,
+          '3': 2,
+        };
+        if (ev.key in keyMap) {
+          const opt = currentQ.options[keyMap[ev.key]];
+          if (opt) {
+            ev.preventDefault();
+            setSelectedOption(opt);
+          }
+        } else if (ev.key === 'Enter' && selectedOption) {
+          ev.preventDefault();
+          handleSubmit();
+        }
+      } else if (ev.key === 'Enter' || ev.key === 'ArrowRight') {
+        ev.preventDefault();
+        handleNext();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  });
 
   const handleSubmit = (e?: React.FormEvent) => {
     if (e) e.preventDefault();
@@ -131,14 +175,54 @@ export function QuizMode({
           <div>
             <span className="inline-flex items-center gap-1.5 rounded-full border border-pink-200 bg-pink-50 px-3 py-1 text-xs font-semibold text-rose-600 dark:border-cyan-400/25 dark:bg-cyan-500/15 dark:text-cyan-300">
               <Sparkles className="h-3.5 w-3.5" />
-              <span>HUM-101 Mixed Quiz Mode</span>
+              <span>HUM-101 Quiz Mode</span>
             </span>
             <h2 className="mt-2 text-2xl font-bold text-stone-800 dark:text-white">
               Configure Your Quiz
             </h2>
             <p className="mt-1 text-sm text-stone-500 dark:text-slate-300">
-              Combines Multiple Choice, Typed Identification, and Concept-Clue questions from the HUM-101 coverage.
+              Practice A / B / C Multiple Choice or Mixed format across all 70 HUM-101 items.
             </p>
+          </div>
+
+          <div className="space-y-2">
+            <p className="text-xs font-semibold uppercase tracking-wider text-stone-500 dark:text-slate-400">
+              Quiz Format
+            </p>
+            <div className="grid gap-2.5 sm:grid-cols-2">
+              <button
+                type="button"
+                onClick={() => setQuestionStyle('mc')}
+                className={`rounded-2xl border p-3.5 text-left transition cursor-pointer ${
+                  questionStyle === 'mc'
+                    ? 'border-rose-400 bg-pink-50 text-stone-800 ring-2 ring-rose-300/50 dark:border-cyan-400 dark:bg-cyan-500/20 dark:text-white dark:ring-cyan-400/35'
+                    : 'border-pink-200/70 bg-[#fff9fb] text-stone-600 hover:border-pink-300 dark:border-slate-700 dark:bg-[#081022] dark:text-slate-300 dark:hover:border-cyan-400/50'
+                }`}
+              >
+                <p className="text-sm font-bold text-rose-600 dark:text-cyan-300">
+                  Multiple Choice (A · B · C)
+                </p>
+                <p className="mt-1 text-xs opacity-85">
+                  Classic 3-choice A, B, C questions covering every HUM-101 term and concept.
+                </p>
+              </button>
+              <button
+                type="button"
+                onClick={() => setQuestionStyle('mixed')}
+                className={`rounded-2xl border p-3.5 text-left transition cursor-pointer ${
+                  questionStyle === 'mixed'
+                    ? 'border-rose-400 bg-pink-50 text-stone-800 ring-2 ring-rose-300/50 dark:border-cyan-400 dark:bg-cyan-500/20 dark:text-white dark:ring-cyan-400/35'
+                    : 'border-pink-200/70 bg-[#fff9fb] text-stone-600 hover:border-pink-300 dark:border-slate-700 dark:bg-[#081022] dark:text-slate-300 dark:hover:border-cyan-400/50'
+                }`}
+              >
+                <p className="text-sm font-bold text-stone-800 dark:text-white">
+                  Mixed (A/B/C + ID + Concept Clue)
+                </p>
+                <p className="mt-1 text-xs opacity-85">
+                  Alternates between A/B/C Multiple Choice, typed Identification, and Concept Clues.
+                </p>
+              </button>
+            </div>
           </div>
 
           <div className="grid gap-4 sm:grid-cols-2">
@@ -279,25 +363,36 @@ export function QuizMode({
             </form>
           ) : (
             <div className="space-y-2.5">
-              {currentQ.options.map((opt) => {
+              {currentQ.options.map((opt, idx) => {
+                const letter = ['A', 'B', 'C'][idx] ?? String.fromCharCode(65 + idx);
                 const isSelected = selectedOption === opt;
                 const isAnswer = opt === currentQ.card.answer;
                 let style =
                   'border-pink-200/80 bg-[#fff9fb] text-stone-800 hover:border-rose-400 dark:border-slate-700 dark:bg-[#081022] dark:text-slate-200 dark:hover:border-cyan-400/60';
+                let badgeStyle =
+                  'bg-pink-100 text-rose-700 dark:bg-cyan-500/20 dark:text-cyan-300';
                 if (submitted) {
                   if (isAnswer) {
                     style =
                       'border-emerald-400 bg-emerald-50 text-emerald-900 dark:bg-emerald-500/20 dark:text-emerald-100';
+                    badgeStyle =
+                      'bg-emerald-500 text-white dark:bg-emerald-400 dark:text-slate-950';
                   } else if (isSelected && !isAnswer) {
                     style =
                       'border-red-400 bg-red-50 text-red-900 dark:bg-red-500/20 dark:text-red-100';
+                    badgeStyle =
+                      'bg-red-500 text-white dark:bg-red-400 dark:text-slate-950';
                   } else {
                     style =
                       'border-pink-100 bg-white text-stone-400 dark:border-slate-800 dark:bg-[#081022]/60 dark:text-slate-500';
+                    badgeStyle =
+                      'bg-pink-50 text-stone-400 dark:bg-slate-800 dark:text-slate-500';
                   }
                 } else if (isSelected) {
                   style =
-                    'border-rose-400 bg-pink-50 text-rose-800 dark:border-cyan-400 dark:bg-cyan-500/20 dark:text-white';
+                    'border-rose-400 bg-pink-50 text-rose-800 ring-2 ring-rose-300/40 dark:border-cyan-400 dark:bg-cyan-500/20 dark:text-white dark:ring-cyan-400/35';
+                  badgeStyle =
+                    'bg-rose-500 text-white dark:bg-cyan-400 dark:text-slate-950';
                 }
 
                 return (
@@ -306,9 +401,16 @@ export function QuizMode({
                     type="button"
                     disabled={submitted}
                     onClick={() => setSelectedOption(opt)}
-                    className={`flex w-full items-center justify-between rounded-2xl border px-4 py-3 text-left text-sm font-semibold transition cursor-pointer disabled:cursor-default ${style}`}
+                    className={`flex w-full items-center justify-between gap-3 rounded-2xl border px-4 py-3 text-left text-sm font-semibold transition cursor-pointer disabled:cursor-default ${style}`}
                   >
-                    <span>{opt}</span>
+                    <span className="flex min-w-0 items-center gap-3">
+                      <span
+                        className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-xs font-extrabold ${badgeStyle}`}
+                      >
+                        {letter}
+                      </span>
+                      <span className="break-words">{opt}</span>
+                    </span>
                     {submitted && isAnswer && (
                       <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-500 dark:text-emerald-400" />
                     )}
